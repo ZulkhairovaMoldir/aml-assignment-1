@@ -1,0 +1,7 @@
+date,part,run,hyperparams,val_acc,test_acc,train_time_s,notes
+2026-12-21T17:00:10,B1,search,"{""batch"": 128, ""dropout"": 0.3, ""epochs"": 20, ""lr"": 0.001, ""opt"": ""adam"", ""prep"": ""per_image"", ""reg"": 0.0001}",0.8778,,219.6,best val 0.8788
+2026-12-21T17:04:13,B1,search,"{""batch"": 128, ""dropout"": 0.3, ""epochs"": 20, ""lr"": 0.001, ""opt"": ""adam"", ""prep"": ""global"", ""reg"": 0.0001}",0.8744,,240.2,best val 0.8744
+2026-12-21T17:07:39,B1,search,"{""batch"": 128, ""dropout"": 0.3, ""epochs"": 20, ""lr"": 0.05, ""opt"": ""sgd"", ""prep"": ""per_image"", ""reg"": 0.0001}",0.8794,,198.8,best val 0.8795
+2026-12-21T17:13:54,B1,search,"{""batch"": 128, ""dropout"": 0.5, ""epochs"": 30, ""lr"": 0.001, ""opt"": ""adam"", ""prep"": ""per_image"", ""reg"": 0.0001}",0.8833,,371.6,best val 0.8845
+2026-12-21T17:22:25,B1,final,"{""batch"": 128, ""dropout"": 0.5, ""epochs"": 30, ""lr"": 0.001, ""opt"": ""adam"", ""prep"": ""per_image+standardize"", ""reg"": 0.0001, ""schedule"": ""cosine""}",0.8833,0.8730,423.9,
+2026-12-21T17:28:31,B1,random_split,"{""batch"": 128, ""dropout"": 0.5, ""epochs"": 30, ""lr"": 0.001, ""opt"": ""adam"", ""prep"": ""per_image+standardize"", ""reg"": 0.0001, ""schedule"": ""cosine""}",0.9739,0.8779,363.0,
