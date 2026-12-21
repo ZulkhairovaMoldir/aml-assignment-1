@@ -427,11 +427,199 @@ plt.show()
 # about over-fitting.)_
 
 # %% [markdown]
+# # B2. Convolutions from scratch
+#
+# ## B2.1 Conv2d with im2col, MaxPool2d
+#
+# **im2col.** For every output position (n, oy, ox) the receptive field — a C × kh × kw patch of the padded
+# input — is copied into one row of a matrix `cols` of shape (N·OH·OW, kh·kw·C). The convolution then
+# becomes a single matrix product `cols @ Wᵀ + b`, where W is reshaped to (F, kh·kw·C); this is the
+# "convolution as a fully connected layer" picture from lecture 2 (slide 59 of the second part).
+# The copy is done with **one strided slice per kernel offset** (i, j): `Xp[:, i : i + S·OH : S, j : j + S·OW : S, :]`
+# takes the pixel at offset (i, j) of every window at once. So the only Python loop runs over the kh·kw = 9
+# kernel offsets, never over pixels or images. Output size: OH = (H + 2P − kh) / S + 1.
+#
+# **Backward** is the backward pass of that fully connected layer, ∂W = Gᵀ·cols, ∂b = Σ G,
+# ∂cols = G·W, followed by **col2im**: each row of ∂cols is added back to the input pixels it was copied
+# from (the same strided slices, now with `+=`, because overlapping windows share pixels).
+#
+# The arrays are kept in channels-last (NHWC) order inside im2col/col2im: then the C values of one pixel are
+# contiguous in memory. The first version used NCHW there, and its backward pass was much slower, because
+# `col2im` then added into memory with large strides.
+#
+# **MaxPool2d** stacks the k·k shifted views of the input, takes `argmax` over them and remembers it; backward
+# sends the upstream gradient only to the position of the maximum. **BatchNorm2d** is BatchNorm with
+# statistics per channel over (N, H, W).
+
+# %%
+from nnlib import BatchNorm2d, Conv2d, Flatten, MaxPool2d
+from nnlib.conv import output_size
+
+rng = np.random.default_rng(S)
+Xc = rng.standard_normal((2, 3, 7, 6))
+rows = []
+for k, st, pad in [(3, 1, 0), (3, 1, 1), (3, 2, 1), (3, 2, 0), (5, 2, 2)]:
+    layer = Conv2d(3, 4, k, rng, stride=st, padding=pad, dtype=f64)
+    for pname, r in check_layer(layer, Xc.copy(), rng).items():
+        rows.append({"layer": f"Conv2d k={k} stride={st} pad={pad}", "gradient of": pname, **r})
+for k, st in [(2, 2), (3, 2)]:
+    for pname, r in check_layer(MaxPool2d(k, st), Xc.copy(), rng).items():
+        rows.append({"layer": f"MaxPool2d k={k} stride={st}", "gradient of": pname, **r})
+for pname, r in check_layer(BatchNorm2d(3, dtype=f64), Xc.copy(), rng).items():
+    rows.append({"layer": "BatchNorm2d (train mode)", "gradient of": pname, **r})
+conv_checks = pd.DataFrame(rows)
+conv_checks["passed"] = conv_checks["max_rel_error"] < 1e-5
+conv_checks[["layer", "gradient of", "checked", "max_rel_error", "passed"]]
+
+# %% [markdown]
+# ## B2.2 Comparison with `torch.nn.functional.conv2d`
+#
+# Random input, weights, bias and upstream gradient in float64; our forward/backward against PyTorch's
+# output and autograd gradients. The largest absolute difference must be below 10⁻⁶.
+
+# %%
+import torch
+import torch.nn.functional as TF
+
+rng = np.random.default_rng(S)
+rows = []
+for k, st, pad in [(3, 1, 1), (3, 2, 1), (5, 2, 2), (1, 1, 0), (3, 1, 0)]:
+    X = rng.standard_normal((4, 3, 11, 9))
+    conv = Conv2d(3, 5, k, rng, stride=st, padding=pad, dtype=f64)
+    conv.b.value = rng.standard_normal(5)
+    out = conv.forward(X)
+    D = rng.standard_normal(out.shape)
+    dX = conv.backward(D)
+    Xt = torch.tensor(X, requires_grad=True)
+    Wt = torch.tensor(conv.W.value, requires_grad=True)
+    bt = torch.tensor(conv.b.value, requires_grad=True)
+    out_t = TF.conv2d(Xt, Wt, bt, stride=st, padding=pad)
+    (out_t * torch.tensor(D)).sum().backward()
+    rows.append({"kernel": k, "stride": st, "padding": pad, "output shape": tuple(out.shape),
+                 "max |Δ output|": np.abs(out - out_t.detach().numpy()).max(),
+                 "max |Δ dX|": np.abs(dX - Xt.grad.numpy()).max(),
+                 "max |Δ dW|": np.abs(conv.W.grad - Wt.grad.numpy()).max(),
+                 "max |Δ db|": np.abs(conv.b.grad - bt.grad.numpy()).max()})
+torch_cmp = pd.DataFrame(rows)
+torch_cmp["passed (< 1e-6)"] = torch_cmp.filter(like="max").max(axis=1) < 1e-6
+torch_cmp
+
+# %% [markdown]
+# ## B2.3 A CNN trained with our library
+#
+# **Augmentation (NumPy, `nnlib/augment.py`)**, applied to every training batch on the fly:
+#
+# * random shift by up to ±2 pixels (edge padding + random crop) — the sign is not always centred;
+# * random gamma in [0.7, 1.4] — over- and under-exposed photos;
+# * random per-channel gain ±10 % — colour casts of different cameras and lighting.
+#
+# Then every image is standardised by its own mean and std (as in B1). **No horizontal flips**: flipping
+# turns "turn left" into "turn right" and "keep left" into "keep right", so it would create wrong labels.
+# Plain brightness/contrast changes are also not used, because per-image standardisation removes them anyway.
+
+# %%
+from nnlib.augment import augment_batch
+
+X01_all = (X_all.astype(np.float32) / 255).transpose(0, 3, 1, 2)
+X01_test = (X_test_raw.astype(np.float32) / 255).transpose(0, 3, 1, 2)
+demo_idx = np.random.default_rng(S).choice(train_idx, 8, replace=False)
+aug = augment_batch(X01_all[demo_idx], np.random.default_rng(S))
+fig, axes = plt.subplots(2, 8, figsize=(14, 3.8))
+for col, i in enumerate(demo_idx):
+    axes[0, col].imshow(X_all[i])
+    shown = aug[col].transpose(1, 2, 0)
+    axes[1, col].imshow((shown - shown.min()) / (shown.max() - shown.min()))
+    axes[0, col].axis("off")
+    axes[1, col].axis("off")
+axes[0, 0].set_title("original", loc="left")
+axes[1, 0].set_title("augmented + standardised", loc="left")
+plt.tight_layout()
+plt.show()
+
+# %% [markdown]
+# **Architecture** (channels × size): input 3 × 32 × 32 →
+# [Conv 3×3, 32 → BN → ReLU → MaxPool 2] → 32 × 16 × 16 →
+# [Conv 3×3, 64 → BN → ReLU → MaxPool 2] → 64 × 8 × 8 →
+# [Conv 3×3, 128 → BN → ReLU → MaxPool 2] → 128 × 4 × 4 →
+# Flatten 2048 → FC 128 → BN → ReLU → Dropout 0.5 → FC 43.
+#
+# Speed was measured with `experiments/b2_cnn.py --bench` (runs `B2/benchmark` in `experiments.csv`): a version
+# with a second 32-channel convolution at full resolution needs ~135 s per epoch, this one ~86 s. Both are under
+# the 3-minute limit; the smaller one reached 0.959 validation accuracy in 10 epochs (run `B2/search`), so it was
+# kept. The actual epoch times of the run below are plotted after training.
+# Training: Adam, lr 2·10⁻³ with cosine decay, batch 128, L2 10⁻⁴, 10 epochs, track split as in B1.
+
+# %%
+def make_cnn(rng):
+    return Sequential(
+        Conv2d(3, 32, 3, rng, padding=1), BatchNorm2d(32), ReLU(), MaxPool2d(2),
+        Conv2d(32, 64, 3, rng, padding=1), BatchNorm2d(64), ReLU(), MaxPool2d(2),
+        Conv2d(64, 128, 3, rng, padding=1), BatchNorm2d(128), ReLU(), MaxPool2d(2),
+        Flatten(), FullyConnected(128 * 4 * 4, 128, rng), BatchNorm1d(128), ReLU(), Dropout(0.5, rng),
+        FullyConnected(128, 43, rng),
+    )
+
+
+B2_CONFIG = {"arch": "c32-p-c64-p-c128-p-fc128", "opt": "adam", "lr": 2e-3, "schedule": "cosine",
+             "epochs": 10, "batch": 128, "reg": 1e-4, "dropout": 0.5,
+             "augment": "shift2+gamma+channel_gain"}
+
+X_val_cnn = per_image_standardize(X01_all[val_idx])
+X_test_cnn = per_image_standardize(X01_test)
+rng = np.random.default_rng(S)
+cnn = make_cnn(rng)
+opt = Adam(list(cnn.params().values()), lr=B2_CONFIG["lr"])
+start = time.time()
+cnn_hist = train(cnn, opt, X01_all[train_idx], y_all[train_idx], X_val_cnn, y_all[val_idx],
+                 B2_CONFIG["epochs"], B2_CONFIG["batch"], rng, reg=B2_CONFIG["reg"],
+                 schedule=CosineLR(opt, B2_CONFIG["epochs"]), augment=augment_batch)
+cnn_time = time.time() - start
+print(f"longest epoch: {max(cnn_hist['epoch_time']):.0f} s (limit 180 s)")
+
+# %%
+ep = np.arange(1, len(cnn_hist["train_loss"]) + 1)
+fig, axes = plt.subplots(1, 3, figsize=(16, 4))
+axes[0].plot(ep, cnn_hist["train_loss"], label="train (augmented, dropout)")
+axes[0].plot(ep, cnn_hist["val_loss"], label="validation")
+axes[0].set_title("NumPy CNN: loss")
+axes[0].set_xlabel("epoch")
+axes[0].set_ylabel("cross-entropy")
+axes[0].legend()
+axes[1].plot(ep, cnn_hist["train_acc"], label="train (augmented, dropout)")
+axes[1].plot(ep, cnn_hist["val_acc"], label="validation")
+axes[1].set_title("NumPy CNN: accuracy")
+axes[1].set_xlabel("epoch")
+axes[1].set_ylabel("accuracy")
+axes[1].legend()
+axes[2].bar(ep, cnn_hist["epoch_time"], label="epoch time")
+axes[2].axhline(180, color="red", ls="--", label="3-minute limit")
+axes[2].set_title("Time per training epoch")
+axes[2].set_xlabel("epoch")
+axes[2].set_ylabel("seconds")
+axes[2].legend()
+plt.tight_layout()
+plt.show()
+
+# %%
+_, cnn_test_acc = evaluate(cnn, X_test_cnn, y_test, batch_size=512)
+print(f"validation accuracy: {cnn_hist['val_acc'][-1]:.4f}")
+print(f"TEST accuracy:       {cnn_test_acc:.4f}  (target 0.90)")
+log_run(LOG, "B2", "final", B2_CONFIG, cnn_hist["val_acc"][-1], cnn_time, test_acc=cnn_test_acc,
+        notes=f"max epoch {max(cnn_hist['epoch_time']):.0f}s")
+
+# %% [markdown]
+# **Conclusion B2.** _(write in your own words: gradient checks and the PyTorch comparison, epoch time vs the
+# 3-minute limit, test accuracy vs the 90 % target and vs the fully connected network of B1, and why
+# convolutions help on images.)_
+
+# %% [markdown]
 # # Appendix: library source
 
 # %%
 import inspect
 
+import nnlib.augment
+import nnlib.conv
 import nnlib.core
 import nnlib.data
 import nnlib.explog
@@ -442,8 +630,8 @@ import nnlib.model
 import nnlib.optim
 import nnlib.train
 
-for module in [nnlib.core, nnlib.layers, nnlib.losses, nnlib.model, nnlib.optim, nnlib.gradcheck,
-               nnlib.train, nnlib.data, nnlib.explog]:
+for module in [nnlib.core, nnlib.layers, nnlib.conv, nnlib.losses, nnlib.model, nnlib.optim,
+               nnlib.gradcheck, nnlib.train, nnlib.data, nnlib.augment, nnlib.explog]:
     print("=" * 30, module.__name__, "=" * 30)
     print(inspect.getsource(module))
 
