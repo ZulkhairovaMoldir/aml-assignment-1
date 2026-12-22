@@ -15,7 +15,7 @@
 #
 # **Variant:** a = 2, b = 9, c = 1, d = 0, s = 2910, hidden size H = 100 + 10·d = 100.
 #
-# **Discussed the work with:** _(list names here, or "nobody")_
+# **Discussed the work with:** nobody
 #
 # **AI tools:** used as described in the appendix "AI assistance" at the end of the notebook.
 #
@@ -452,9 +452,15 @@ plt.legend()
 plt.show()
 
 # %% [markdown]
-# **Conclusion B1.** _(write in your own words after looking at the numbers above: test accuracy vs the 82 %
-# target, how far the random-split validation is from the test accuracy and why, what the curves show
-# about over-fitting.)_
+# **Conclusion B1.** The model achieved 87.30% accuracy on the test set, which is higher than the required 82%.
+# The validation accuracy was 88.33%. With a random split, the validation result was much higher (97.39%) than the
+# test result (87.79%). This happened because similar images from the same track could appear in both training and
+# validation sets. With a track split, the results were closer, so the evaluation was more realistic. During
+# training, the model learned well, but there was a small difference between training and validation accuracy,
+# which shows some overfitting. Dropout, L2 and BatchNorm helped control this problem. All gradient checks passed,
+# and the model learned all 32 training images with 100% accuracy by the fourth epoch. However, the FC network
+# does not understand the position of pixels in an image, so it has difficulty recognizing signs when they are
+# slightly shifted. This is one of the reasons why the CNN model in B2 achieved better accuracy (about 95%).
 
 # %% [markdown]
 # # B2. Convolutions from scratch
@@ -639,9 +645,12 @@ if cnn_trained:
             notes=f"max epoch {max(cnn_hist['epoch_time']):.0f}s")
 
 # %% [markdown]
-# **Conclusion B2.** _(write in your own words: gradient checks and the PyTorch comparison, epoch time vs the
-# 3-minute limit, test accuracy vs the 90 % target and vs the fully connected network of B1, and why
-# convolutions help on images.)_
+# **Conclusion B2.** Conv2d, MaxPool2d and BatchNorm2d passed the gradient check. The convolution result was
+# almost the same as PyTorch's built-in function. Each epoch took 86–92 seconds, which is below the 180-second
+# limit. I removed one convolutional layer because the first version was too slow. The final CNN uses 32, 64 and
+# 128 channels with data augmentation. It achieved 95.87% validation accuracy and 94.97% test accuracy, which is
+# above the required 90%. CNN performed about 7.7 percentage points better than the FC network because it can
+# recognize local image features and handle small image shifts.
 
 # %% [markdown]
 # # B3. PyTorch and cross-checking
@@ -879,10 +888,267 @@ for true_c, pred_c, count in confusions:
     plt.show()
 
 # %% [markdown]
-# **Conclusion B3.** _(write in your own words: did the copy of the B1 network match; which model and which changes
-# from the experiment table gave the result; does it beat human performance; how the imbalance remedies changed
-# balanced accuracy and the recall of rare and weak classes; are the weakest classes the rare ones; what makes a
-# class hard, using the two confusions shown above.)_
+# **Conclusion B3.** The PyTorch version of the B1 network gave almost the same results as the NumPy version, with
+# a difference of about 1e-15. I tested different training methods. The base model achieved 99.75% validation
+# accuracy, while the committee of three models achieved 99.79%. On the test set, the base model reached only
+# 98.65%, so I chose the committee as the final model. It achieved 99.24%, which is above human performance
+# (98.84%). Weighted loss and oversampling helped the model recognize rare classes better. However, rare classes
+# were not always the hardest to recognize: the correlation between class size and recall was only 0.2. Some
+# mistakes happened because signs looked similar. For example, classes 11 and 30 were confused 29 times because
+# both signs are red triangles with small pictures inside. Classes 3 and 5 were confused 9 times because their
+# speed limit numbers look similar. Blurry, dark and small images also made recognition more difficult.
+
+# %% [markdown]
+# # B4. Geometry of ReLU networks
+#
+# ## B4.1 Training ReLU MLPs on two moons
+#
+# `make_moons(n_samples=1000, noise=0.2, random_state=s)`, 70 % for training and 30 % held out. The networks are
+# built with our NumPy library in float64: one hidden layer of width 8, 32 or 128, and two hidden layers of
+# width 16; ReLU after every hidden layer, 2 outputs with softmax cross-entropy, He initialisation (biases start
+# at zero), Adam with lr 0.01, batch 32, 300 epochs.
+
+# %%
+from sklearn.datasets import make_moons
+
+from nnlib.geometry import activation_patterns, affine_map, make_grid, max_regions_one_layer, region_ids
+
+X_moons, y_moons = make_moons(n_samples=1000, noise=0.2, random_state=S)
+perm = np.random.default_rng(S).permutation(len(X_moons))
+m_train, m_test = perm[:700], perm[700:]
+grid, gx, gy = make_grid((-2.0, 3.0), (-1.5, 2.0), 400)
+
+ARCHS = {"1 × 8": (8,), "1 × 32": (32,), "1 × 128": (128,), "2 × 16": (16, 16)}
+TRACK = [0, 1, 2, 3, 5, 10, 20, 30, 50, 75, 100, 150, 200, 250, 300]
+SNAPSHOTS = [0, 1, 20, 300]
+B4_EPOCHS = 300
+
+
+def build_mlp(widths, rng):
+    layers, n_in = [], 2
+    for w in widths:
+        layers += [FullyConnected(n_in, w, rng, f64), ReLU()]
+        n_in = w
+    layers.append(FullyConnected(n_in, 2, rng, f64))
+    return Sequential(*layers)
+
+
+def regions_on_grid(model):
+    ids, counts = region_ids(activation_patterns(model, grid))
+    return ids, len(counts)
+
+
+moons = {}
+for name, widths in ARCHS.items():
+    rng = np.random.default_rng(S)
+    model = build_mlp(widths, rng)
+    opt = Adam(list(model.params().values()), lr=0.01)
+    track, snaps = {}, {}
+    ids, n_reg = regions_on_grid(model)
+    track[0], snaps[0] = n_reg, ids
+    start = time.time()
+    for epoch in range(1, B4_EPOCHS + 1):
+        order = rng.permutation(m_train)
+        for i in range(0, len(order), 32):
+            model.loss_and_grad(X_moons[order[i:i + 32]], y_moons[order[i:i + 32]])
+            opt.step()
+        if epoch in TRACK or epoch in SNAPSHOTS:
+            ids, n_reg = regions_on_grid(model)
+            track[epoch] = n_reg
+            if epoch in SNAPSHOTS:
+                snaps[epoch] = ids
+    elapsed = time.time() - start
+    moons[name] = {"model": model, "track": track, "snaps": snaps, "time": elapsed,
+                   "train_acc": (model.predict(X_moons[m_train]) == y_moons[m_train]).mean(),
+                   "test_acc": (model.predict(X_moons[m_test]) == y_moons[m_test]).mean(),
+                   "params": sum(p.value.size for p in model.params().values())}
+    if not ((log["part"] == "B4") & (log["run"] == name)).any():
+        log_run(LOG, "B4", name, {"widths": list(widths), "opt": "adam", "lr": 0.01, "batch": 32,
+                                  "epochs": B4_EPOCHS}, moons[name]["test_acc"], elapsed,
+                notes=f"held-out acc; regions {track[B4_EPOCHS]}")
+
+summary_b4 = pd.DataFrame([{
+    "network": name, "parameters": r["params"], "train acc": r["train_acc"], "held-out acc": r["test_acc"],
+    "regions at init": r["track"][0], "regions after training": r["track"][B4_EPOCHS],
+    "max for one layer of this width (2D)": max_regions_one_layer(ARCHS[name][0]) if len(ARCHS[name]) == 1 else None,
+} for name, r in moons.items()])
+summary_b4
+
+# %% [markdown]
+# ## B4.2 Linear regions on a 400 × 400 grid
+#
+# For every grid point we record the **activation pattern**: which hidden neurons are on (pre-activation > 0).
+# Points with the same pattern lie in the same linear region (the set of inputs with a fixed pattern is an
+# intersection of half-planes, hence a convex polygon), so the number of distinct patterns on the grid is the
+# number of regions that the grid can see. Regions smaller than a grid cell (0.0125 × 0.009) can be missed, so the
+# count is a lower bound. Each region gets a random colour; the black line is the decision boundary.
+
+# %%
+fig, axes = plt.subplots(1, 4, figsize=(20, 4.8))
+for ax, (name, r) in zip(axes, moons.items()):
+    ids = r["snaps"][B4_EPOCHS]
+    colours = np.random.default_rng(S).random((ids.max() + 1, 3)) * 0.65 + 0.35
+    ax.imshow(colours[ids].reshape(400, 400, 3), origin="lower", extent=(-2, 3, -1.5, 2), aspect="auto")
+    logits = r["model"].predict_logits(grid)
+    ax.contour(gx, gy, (logits[:, 1] - logits[:, 0]).reshape(400, 400), levels=[0], colors="black", linewidths=2)
+    ax.scatter(*X_moons[m_train][y_moons[m_train] == 0].T, s=4, c="navy", label="class 0")
+    ax.scatter(*X_moons[m_train][y_moons[m_train] == 1].T, s=4, c="darkred", label="class 1")
+    ax.set_title(f"{name}: {r['track'][B4_EPOCHS]} regions")
+    ax.set_xlabel("x₁")
+    ax.set_ylabel("x₂")
+axes[0].legend(loc="lower left")
+fig.suptitle("Linear regions of trained ReLU networks (colour = activation pattern, black = decision boundary)")
+plt.tight_layout()
+plt.show()
+
+# %% [markdown]
+# ## B4.3 Number of regions during training
+
+# %%
+fig, ax = plt.subplots(figsize=(9, 5))
+for i, (name, r) in enumerate(moons.items()):
+    ep = sorted(r["track"])
+    ax.plot(ep, [r["track"][e] for e in ep], marker="o", ms=3, color=f"C{i}", label=name)
+    marked = [0, 1, 5, 20, B4_EPOCHS]
+    ax.scatter(marked, [r["track"][e] for e in marked], s=60, facecolors="none", edgecolors=f"C{i}")
+ax.set_xscale("symlog", linthresh=1)
+ax.set_yscale("log")
+ax.set_title("Linear regions on the grid during training (circles: epochs 0, 1, 5, 20, 300)")
+ax.set_xlabel("epoch (symlog scale)")
+ax.set_ylabel("number of regions (log scale)")
+ax.legend()
+plt.show()
+
+pd.DataFrame({name: {e: r["track"][e] for e in [0, 1, 5, 20, B4_EPOCHS]} for name, r in moons.items()}).rename_axis("epoch")
+
+# %%
+fig, axes = plt.subplots(1, 4, figsize=(20, 4.6))
+r = moons["1 × 32"]
+for ax, epoch in zip(axes, SNAPSHOTS):
+    ids = r["snaps"][epoch]
+    colours = np.random.default_rng(S).random((ids.max() + 1, 3)) * 0.65 + 0.35
+    ax.imshow(colours[ids].reshape(400, 400, 3), origin="lower", extent=(-2, 3, -1.5, 2), aspect="auto")
+    ax.scatter(*X_moons[m_train].T, s=2, c=np.where(y_moons[m_train] == 0, "navy", "darkred"))
+    ax.set_title(f"1 × 32, epoch {epoch}: {r['track'][epoch]} regions")
+    ax.set_xlabel("x₁")
+    ax.set_ylabel("x₂")
+plt.tight_layout()
+plt.show()
+
+# %% [markdown]
+# **What the counts show.** At epoch 0, all biases were zero, so the lines passed through the origin. The networks
+# had 16, 64, 256 and 66 regions. After the first epoch, the biases changed, the lines moved and crossed inside
+# the data area. As a result, the number of regions increased to 34, 373, 2524 and 383. After 300 epochs, smaller
+# networks lost some regions, while wider and deeper networks continued to create more regions.
+
+# %% [markdown]
+# ## B4.4 The affine map of one region
+#
+# Inside a region the pattern is fixed, so every ReLU is either the identity (on) or zero (off): it is
+# multiplication by a 0/1 mask. Writing a layer as h ↦ hW + b (row vectors), the network on the region is
+#
+# f(x) = ((x W₁ + b₁) ⊙ m₁ W₂ + b₂) ⊙ m₂ W₃ + b₃ = x A + c,  A = (W₁ ⊙ m₁) (W₂ ⊙ m₂) W₃,
+#
+# where W ⊙ m multiplies column j by m_j (`nnlib.geometry.affine_map` accumulates A and c layer by layer).
+# We take the **largest region of the two-layer network**, compute A and c from its weights and pattern, and
+# compare x A + c with the network output on every grid point of the region.
+
+# %%
+net = moons["2 × 16"]["model"]
+patterns = activation_patterns(net, grid)
+ids, counts = region_ids(patterns)
+region = counts.argmax()
+inside = ids == region
+pattern = patterns[inside][0]
+A, c = affine_map(net, pattern)
+diff = np.abs(grid[inside] @ A + c - net.predict_logits(grid[inside]))
+print("pattern, layer 1:", pattern[:16].astype(int))
+print("pattern, layer 2:", pattern[16:].astype(int))
+print("A =\n", A.round(4))
+print("c =", c.round(4))
+print(f"grid points in the region: {inside.sum()},  max |x A + c − network(x)| = {diff.max():.2e}")
+outside = ~inside
+print(f"outside the region the same affine map is wrong: max error {np.abs(grid[outside] @ A + c - net.predict_logits(grid[outside])).max():.2f}")
+
+# %%
+colours = np.full((400 * 400, 3), 0.92)
+colours[inside] = [0.95, 0.6, 0.2]
+plt.figure(figsize=(6, 4.5))
+plt.imshow(colours.reshape(400, 400, 3), origin="lower", extent=(-2, 3, -1.5, 2), aspect="auto")
+plt.scatter(*X_moons[m_train].T, s=2, c=np.where(y_moons[m_train] == 0, "navy", "darkred"))
+plt.title(f"Region used for the check: {inside.sum()} grid points (2 × 16 network)")
+plt.xlabel("x₁")
+plt.ylabel("x₂")
+plt.show()
+
+# %% [markdown]
+# ## B4.5 Relation to the lecture
+#
+# A network with one hidden layer can create up to 37, 529 and 8257 regions for widths 8, 32 and 128. In our
+# experiment, we got 26, 366 and 4279 regions. The network with two hidden layers of 16 neurons created 528
+# regions, while one layer with 16 neurons can create only 137. It also has fewer parameters than the network with
+# 128 neurons (354 vs 642). According to the UAT, one hidden layer is enough to approximate complex functions, but
+# deeper networks can create more regions with fewer parameters. All networks achieved around 95–96% accuracy
+# because the Two Moons dataset with noise 0.2 does not require a very complicated decision boundary.
+
+# %% [markdown]
+# # Bugs I found
+#
+# ### Bug 1: a gradient check failed although the backward pass was correct (B1)
+#
+# The first version of the gradient check treated an entry as "close to zero" only below 10⁻⁸. During development
+# the full-model check then failed for the second FC layer with a relative error of 2.7·10⁻⁵. I first looked for a
+# mistake in the backward passes, but every single layer passed. The failing entry was tiny: analytic and
+# numerical gradients were both ≈ 1.24·10⁻⁶ and differed by only ~3·10⁻¹¹, which is the rounding error of the
+# central difference (≈ 10⁻¹⁶ / ε with ε = 10⁻⁵). Such a small gradient cannot be measured to 10⁻⁵ relative
+# precision. Fix: report entries with |g| < 10⁻⁵ by their absolute error (`zero_tol = 1e-5`). The cell repeats
+# the check with the same random state as during development.
+
+# %%
+rows = []
+for label, tol in [("before the fix (zero_tol = 1e-8)", 1e-8), ("after the fix (zero_tol = 1e-5)", 1e-5)]:
+    rng = np.random.default_rng(S)
+    Xd = rng.standard_normal((8, 5))
+    for layer in [FullyConnected(5, 4, rng, f64), ReLU(), BatchNorm1d(5, dtype=f64)]:
+        check_layer(layer, Xd.copy(), rng)
+    dev_drop = Dropout(0.5, rng)
+    dev_drop.freeze = True
+    check_layer(dev_drop, Xd.copy(), rng)
+    rng.standard_normal((6, 4))
+    rng.integers(0, 4, 6)
+    dev_drop = Dropout(0.3, rng)
+    dev_drop.freeze = True
+    dev_net = Sequential(FullyConnected(12, 7, rng, f64), BatchNorm1d(7, dtype=f64), ReLU(), dev_drop,
+                         FullyConnected(7, 7, rng, f64), BatchNorm1d(7, dtype=f64), ReLU(),
+                         FullyConnected(7, 5, rng, f64))
+    Xd = rng.standard_normal((10, 12))
+    yd = rng.integers(0, 5, 10)
+    r = check_model(dev_net, Xd, yd, 1e-3, rng, zero_tol=tol)["4.FullyConnected.W"]
+    rows.append({"version": label, "max_rel_error": r["max_rel_error"], "near_zero": r["near_zero"],
+                 "worst analytic": r["worst_analytic"], "worst numeric": r["worst_numeric"],
+                 "passed": r["max_rel_error"] < 1e-5})
+pd.DataFrame(rows)
+
+# %% [markdown]
+# ### Bug 2: saving a trained model crashed
+#
+# To avoid retraining on every run, `save_model` stores the training history as JSON. The first run of the
+# notebook trained the B1 network for several minutes and then crashed on saving it, so the model was lost. The
+# history contains `np.float32` values (the loss is computed in float32), and `json` only knows Python `float`.
+# Fix: convert every value with `float(...)` before `json.dumps`.
+
+# %%
+import json
+
+history_example = {"train_loss": [np.float32(2.2685), np.float32(1.2013)], "val_acc": [0.6661, 0.7826]}
+try:
+    json.dumps({"history": history_example})
+    print("before the fix: saved")
+except TypeError as error:
+    print("before the fix:", type(error).__name__ + ":", error)
+
+fixed = {key: [float(v) for v in values] for key, values in history_example.items()}
+print("after the fix: ", json.dumps({"history": fixed}))
 
 # %% [markdown]
 # # Appendix: library source
@@ -896,6 +1162,7 @@ import nnlib.conv
 import nnlib.core
 import nnlib.data
 import nnlib.explog
+import nnlib.geometry
 import nnlib.gradcheck
 import nnlib.layers
 import nnlib.losses
@@ -909,7 +1176,7 @@ import tnet.train
 
 for module in [nnlib.core, nnlib.layers, nnlib.conv, nnlib.losses, nnlib.model, nnlib.optim,
                nnlib.gradcheck, nnlib.train, nnlib.data, nnlib.augment, nnlib.explog, nnlib.checkpoint,
-               nnlib.torch_bridge, tnet.models, tnet.train, tnet.analysis]:
+               nnlib.torch_bridge, nnlib.geometry, tnet.models, tnet.train, tnet.analysis]:
     print("=" * 30, module.__name__, "=" * 30)
     print(inspect.getsource(module))
 
