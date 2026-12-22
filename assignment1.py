@@ -43,6 +43,34 @@ LOG = "experiments.csv"
 print("seed s =", S, " hidden size H =", H)
 
 # %% [markdown]
+# **Saved models.** Training all models takes about 45 minutes on a laptop CPU. Every trained model is saved to
+# `results/` together with its training history and training time; when the file exists the notebook loads it
+# instead of training again. Set `RETRAIN = True` (or delete `results/`) to train everything from scratch with
+# the same code and seed. A run is written to `experiments.csv` only when it is actually trained.
+
+# %%
+import os
+from datetime import datetime
+
+from nnlib.checkpoint import load_model, save_model
+
+RETRAIN = False
+
+
+def train_or_load(name, model, fit):
+    path = f"results/{name}.npz"
+    if os.path.exists(path) and not RETRAIN:
+        history, info = load_model(model, path)
+        print(f"loaded {path}: trained {info['trained']}, training took {info['train_time_s']:.0f} s")
+        return history, info["train_time_s"], False
+    start = time.time()
+    history = fit()
+    elapsed = time.time() - start
+    save_model(model, path, history, {"trained": datetime.now().isoformat(timespec="seconds"),
+                                      "train_time_s": elapsed})
+    return history, elapsed, True
+
+# %% [markdown]
 # ## Data: GTSRB
 #
 # Images are loaded with `torchvision.datasets.GTSRB`, resized to 32 × 32 RGB with bilinear interpolation and
@@ -351,11 +379,11 @@ B1_CONFIG = {"opt": "adam", "lr": 1e-3, "schedule": "cosine", "epochs": 30, "bat
 rng = np.random.default_rng(S)
 b1_net = make_b1_net(rng, B1_CONFIG["dropout"])
 opt = Adam(list(b1_net.params().values()), lr=B1_CONFIG["lr"])
-start = time.time()
-b1_hist = train(b1_net, opt, F_all[train_idx], y_all[train_idx], F_all[val_idx], y_all[val_idx],
-                B1_CONFIG["epochs"], B1_CONFIG["batch"], rng, reg=B1_CONFIG["reg"],
-                schedule=CosineLR(opt, B1_CONFIG["epochs"]))
-b1_time = time.time() - start
+b1_hist, b1_time, b1_trained = train_or_load(
+    "b1_fc", b1_net,
+    lambda: train(b1_net, opt, F_all[train_idx], y_all[train_idx], F_all[val_idx], y_all[val_idx],
+                  B1_CONFIG["epochs"], B1_CONFIG["batch"], rng, reg=B1_CONFIG["reg"],
+                  schedule=CosineLR(opt, B1_CONFIG["epochs"])))
 
 # %%
 epochs = np.arange(1, len(b1_hist["train_loss"]) + 1)
@@ -382,7 +410,8 @@ plt.show()
 _, b1_test_acc = evaluate(b1_net, F_test, y_test)
 print(f"validation accuracy: {b1_hist['val_acc'][-1]:.4f}")
 print(f"TEST accuracy:       {b1_test_acc:.4f}  (target 0.82)")
-log_run(LOG, "B1", "final", B1_CONFIG, b1_hist["val_acc"][-1], b1_time, test_acc=b1_test_acc)
+if b1_trained:
+    log_run(LOG, "B1", "final", B1_CONFIG, b1_hist["val_acc"][-1], b1_time, test_acc=b1_test_acc)
 
 # %% [markdown]
 # ## Random split vs track split: how big is the gap?
@@ -395,13 +424,14 @@ F_rand, F_test_rand = prepare_fc(rtrain_idx)
 rng = np.random.default_rng(S)
 rand_net = make_b1_net(rng, B1_CONFIG["dropout"])
 opt = Adam(list(rand_net.params().values()), lr=B1_CONFIG["lr"])
-start = time.time()
-rand_hist = train(rand_net, opt, F_rand[rtrain_idx], y_all[rtrain_idx], F_rand[rval_idx], y_all[rval_idx],
+rand_hist, rand_time, rand_trained = train_or_load(
+    "b1_fc_random_split", rand_net,
+    lambda: train(rand_net, opt, F_rand[rtrain_idx], y_all[rtrain_idx], F_rand[rval_idx], y_all[rval_idx],
                   B1_CONFIG["epochs"], B1_CONFIG["batch"], rng, reg=B1_CONFIG["reg"],
-                  schedule=CosineLR(opt, B1_CONFIG["epochs"]), verbose=False)
-rand_time = time.time() - start
+                  schedule=CosineLR(opt, B1_CONFIG["epochs"]), verbose=False))
 _, rand_test_acc = evaluate(rand_net, F_test_rand, y_test)
-log_run(LOG, "B1", "random_split", B1_CONFIG, rand_hist["val_acc"][-1], rand_time, test_acc=rand_test_acc)
+if rand_trained:
+    log_run(LOG, "B1", "random_split", B1_CONFIG, rand_hist["val_acc"][-1], rand_time, test_acc=rand_test_acc)
 
 gap = pd.DataFrame([
     {"split": "random", "validation acc": rand_hist["val_acc"][-1], "test acc": rand_test_acc},
@@ -569,11 +599,11 @@ X_test_cnn = per_image_standardize(X01_test)
 rng = np.random.default_rng(S)
 cnn = make_cnn(rng)
 opt = Adam(list(cnn.params().values()), lr=B2_CONFIG["lr"])
-start = time.time()
-cnn_hist = train(cnn, opt, X01_all[train_idx], y_all[train_idx], X_val_cnn, y_all[val_idx],
-                 B2_CONFIG["epochs"], B2_CONFIG["batch"], rng, reg=B2_CONFIG["reg"],
-                 schedule=CosineLR(opt, B2_CONFIG["epochs"]), augment=augment_batch)
-cnn_time = time.time() - start
+cnn_hist, cnn_time, cnn_trained = train_or_load(
+    "b2_cnn", cnn,
+    lambda: train(cnn, opt, X01_all[train_idx], y_all[train_idx], X_val_cnn, y_all[val_idx],
+                  B2_CONFIG["epochs"], B2_CONFIG["batch"], rng, reg=B2_CONFIG["reg"],
+                  schedule=CosineLR(opt, B2_CONFIG["epochs"]), augment=augment_batch))
 print(f"longest epoch: {max(cnn_hist['epoch_time']):.0f} s (limit 180 s)")
 
 # %%
@@ -604,13 +634,255 @@ plt.show()
 _, cnn_test_acc = evaluate(cnn, X_test_cnn, y_test, batch_size=512)
 print(f"validation accuracy: {cnn_hist['val_acc'][-1]:.4f}")
 print(f"TEST accuracy:       {cnn_test_acc:.4f}  (target 0.90)")
-log_run(LOG, "B2", "final", B2_CONFIG, cnn_hist["val_acc"][-1], cnn_time, test_acc=cnn_test_acc,
-        notes=f"max epoch {max(cnn_hist['epoch_time']):.0f}s")
+if cnn_trained:
+    log_run(LOG, "B2", "final", B2_CONFIG, cnn_hist["val_acc"][-1], cnn_time, test_acc=cnn_test_acc,
+            notes=f"max epoch {max(cnn_hist['epoch_time']):.0f}s")
 
 # %% [markdown]
 # **Conclusion B2.** _(write in your own words: gradient checks and the PyTorch comparison, epoch time vs the
 # 3-minute limit, test accuracy vs the 90 % target and vs the fully connected network of B1, and why
 # convolutions help on images.)_
+
+# %% [markdown]
+# # B3. PyTorch and cross-checking
+#
+# ## B3.1 The B1 network in PyTorch
+#
+# `nnlib/torch_bridge.py` builds `nn.Sequential(Linear, BatchNorm1d, ReLU, Dropout, Linear, BatchNorm1d, ReLU,
+# Linear)` in float64 and copies every NumPy parameter into it (our W is (n_in, n_out), `nn.Linear.weight` is
+# (n_out, n_in), so it is transposed). Dropout in PyTorch draws its own mask, so it is replaced by a module that
+# multiplies by **the same mask** our NumPy layer used (already divided by 1 − p). Both networks run in
+# training mode, so BatchNorm uses batch statistics. We compare logits, loss, ∂L/∂X and all parameter gradients.
+
+# %%
+from nnlib.torch_bridge import numpy_grad_to_torch_layout, torch_copy_of
+
+rng = np.random.default_rng(S)
+bridge_drop = Dropout(0.5, rng)
+bridge_drop.freeze = True
+np_net = Sequential(FullyConnected(3072, H, rng, f64), BatchNorm1d(H, dtype=f64), ReLU(), bridge_drop,
+                    FullyConnected(H, H, rng, f64), BatchNorm1d(H, dtype=f64), ReLU(), FullyConnected(H, 43, rng, f64))
+Xb = F_all[train_idx[:64]].astype(f64)
+yb = y_all[train_idx[:64]]
+
+np_net.zero_grad()
+np_logits = np_net.forward(Xb, train=True)
+np_loss, d_logits = softmax_with_cross_entropy(np_logits, yb)
+np_dX = np_net.backward(d_logits)
+
+t_net = torch_copy_of(np_net, bridge_drop.mask)
+t_net.train()
+Xt = torch.from_numpy(Xb.copy()).requires_grad_(True)
+t_logits = t_net(Xt)
+t_loss = TF.cross_entropy(t_logits, torch.from_numpy(yb))
+t_loss.backward()
+
+rows = [{"quantity": "logits", "max |NumPy − PyTorch|": np.abs(np_logits - t_logits.detach().numpy()).max()},
+        {"quantity": "loss", "max |NumPy − PyTorch|": abs(np_loss - t_loss.item())},
+        {"quantity": "dL/dX", "max |NumPy − PyTorch|": np.abs(np_dX - Xt.grad.numpy()).max()}]
+for (name, p), g in zip(t_net.named_parameters(), numpy_grad_to_torch_layout(np_net)):
+    rows.append({"quantity": f"grad {name}", "max |NumPy − PyTorch|": np.abs(p.grad.numpy() - g).max()})
+bridge = pd.DataFrame(rows)
+bridge["passed (< 1e-6)"] = bridge["max |NumPy − PyTorch|"] < 1e-6
+bridge
+
+# %% [markdown]
+# ## B3.2 The best PyTorch model
+#
+# Code: `tnet/models.py`, `tnet/train.py`; experiments: `experiments/b3_torch.py`. Everything is trained from
+# scratch with seed s on the training part of the track split and selected on the track validation set.
+#
+# * **SignNet** — a small VGG-style network: three blocks of two 3 × 3 convolutions (32, 64, 128 channels) with
+#   BatchNorm and ReLU, each followed by 2 × 2 max-pooling, then Dropout → FC 256 → BN → ReLU → Dropout → FC 43.
+# * **Augmentation on the fly** (`tnet.augment`, done on tensors with `affine_grid` / `grid_sample`): random
+#   rotation ±12°, scale 0.9–1.1, shift ±10 %, gamma 0.7–1.4, per-channel gain ±10 %; then per-image
+#   standardisation. Again no flips.
+# * **Training:** SGD with Nesterov momentum 0.9, weight decay 5·10⁻⁴, one-cycle learning rate (peak 0.05),
+#   label smoothing 0.1, batch 128, 20 epochs.
+#
+# Models are trained by `experiments/b3_torch.py` and saved to `results/<name>.pt`. The function below loads a
+# saved model, or trains it with exactly the same code and seed if the file is missing, so the notebook still runs
+# from top to bottom on a fresh checkout (about 10 minutes per model on a laptop CPU).
+
+# %%
+from tnet import CLASS_NAMES, SignNet, fit, predict_logits, summary, to_tensor_images, top_confusions
+torch.manual_seed(S)
+x_train_t = to_tensor_images(X_all)
+y_train_t = torch.from_numpy(y_all)
+x_test_t = to_tensor_images(X_test_raw)
+train_counts = np.bincount(y_all[train_idx], minlength=43)
+
+
+def get_model(name, imbalance="none", epochs=20, augment=True):
+    model = SignNet(32, dropout=0.3)
+    path = f"results/{name}.pt"
+    if os.path.exists(path) and not RETRAIN:
+        model.load_state_dict(torch.load(path))
+        return model
+    torch.manual_seed(S)
+    model = SignNet(32, dropout=0.3)
+    weights = sampler = None
+    if imbalance == "weighted_loss":
+        weights = torch.tensor(len(train_idx) / (43 * train_counts), dtype=torch.float32)
+    elif imbalance == "oversample":
+        sampler = torch.tensor(1.0 / train_counts[y_all[train_idx]], dtype=torch.float64)
+    start = time.time()
+    hist = fit(model, x_train_t[train_idx], y_train_t[train_idx], x_train_t[val_idx], y_train_t[val_idx],
+               epochs, S, lr=0.05, class_weights=weights, sampler_weights=sampler, use_augment=augment)
+    os.makedirs("results", exist_ok=True)
+    torch.save(model.state_dict(), path)
+    log_run(LOG, "B3", name, {"imbalance": imbalance, "epochs": epochs, "augment": augment},
+            hist["val_acc"][-1], time.time() - start, notes="trained from the notebook")
+    return model
+
+
+def val_accuracy(model):
+    return (predict_logits(model, x_train_t[val_idx]).argmax(1).numpy() == y_all[val_idx]).mean()
+
+
+print("parameters:", sum(p.numel() for p in SignNet(32).parameters()))
+
+# %% [markdown]
+# **Table of experiments** (all B3 runs from `experiments.csv`):
+
+# %%
+log = pd.read_csv(LOG)
+b3_log = log[log["part"] == "B3"].copy()
+b3_log["change"] = b3_log["notes"]
+b3_log[["date", "run", "change", "val_acc", "train_time_s"]].rename(
+    columns={"run": "model", "val_acc": "validation acc", "train_time_s": "time, s"})
+
+# %% [markdown]
+# ### Choosing the final model on the validation set
+#
+# The single models are almost indistinguishable on validation (a difference of a few images out of 5 280).
+# A committee — averaging the softmax probabilities of several independently trained networks, as in the best
+# entry of the official benchmark — usually reduces the variance of the prediction. We compare the three
+# augmented models and their committee by validation accuracy and balanced accuracy (mean per-class recall),
+# because classes are imbalanced.
+
+# %%
+committee_names = {"base_w32": "none", "weighted_w32": "weighted_loss", "oversample_w32": "oversample"}
+committee = {name: get_model(name, imb) for name, imb in committee_names.items()}
+val_probs = {name: predict_logits(m, x_train_t[val_idx]).softmax(1) for name, m in committee.items()}
+val_probs["committee of 3"] = sum(val_probs[name] for name in committee_names)
+
+rows = []
+for name, prob in val_probs.items():
+    s_val = summary(y_all[val_idx], prob.argmax(1).numpy(), train_counts)
+    rows.append({"model": name, "validation acc": s_val["accuracy"],
+                 "validation balanced acc": s_val["balanced_accuracy"],
+                 "validation errors": int((prob.argmax(1).numpy() != y_all[val_idx]).sum())})
+selection = pd.DataFrame(rows)
+selection
+
+# %% [markdown]
+# The committee has the highest validation accuracy and balanced accuracy, so it is the final B3.2 model.
+#
+# **Disclosure.** In an earlier version of this notebook the single baseline model `base_w32` was taken as the
+# final model and its test accuracy was computed (0.9865, logged as `B3/final_test` in `experiments.csv`). The
+# committee was then chosen by the validation comparison above; its test accuracy is computed once, below.
+
+# %%
+test_probs = sum(predict_logits(m, x_test_t).softmax(1) for m in committee.values())
+test_pred_final = test_probs.argmax(1).numpy()
+final_test_acc = (test_pred_final == y_test).mean()
+final_val_acc = selection.loc[selection["model"] == "committee of 3", "validation acc"].item()
+print(f"validation accuracy: {final_val_acc:.4f}")
+print(f"TEST accuracy:       {final_test_acc:.4f}  (target 0.9885, human 0.9884)")
+if not (log["run"] == "final_test_committee").any():
+    log_run(LOG, "B3", "final_test_committee", {"models": list(committee_names)}, final_val_acc, 0.0,
+            test_acc=final_test_acc, notes="committee of 3, mean of softmax probabilities")
+
+# %% [markdown]
+# ## B3.3 Class imbalance
+#
+# Two standard remedies, both trained with the same seed and settings as the baseline:
+#
+# * **class-weighted loss**: class c gets weight n / (K · n_c), so every class contributes equally to the loss;
+# * **oversampling**: every epoch draws n training images with replacement, an image of class c with probability
+#   ∝ 1 / n_c, so the batches are balanced on average.
+#
+# "Rarest" = 5 classes with the fewest training images; "weakest" = 5 classes with the lowest test recall of the
+# baseline model (the same 5 classes are then shown for all three models).
+
+# %%
+variants = {"none (baseline)": "base_w32", "class-weighted loss": "weighted_w32", "oversampling": "oversample_w32"}
+preds = {label: predict_logits(committee[name], x_test_t).argmax(1).numpy() for label, name in variants.items()}
+base_sum = summary(y_test, preds["none (baseline)"], train_counts)
+rarest, weakest = base_sum["rarest"], base_sum["weakest"]
+
+rows = []
+for label, pred in preds.items():
+    s = summary(y_test, pred, train_counts)
+    recall = s["recall"]
+    rows.append({"imbalance handling": label, "test accuracy": s["accuracy"],
+                 "balanced accuracy": s["balanced_accuracy"],
+                 "mean recall, 5 rarest": recall[rarest].mean(), "mean recall, 5 weakest": recall[weakest].mean()})
+pd.DataFrame(rows)
+
+# %%
+detail = pd.DataFrame({
+    "class": list(rarest) + list(weakest),
+    "group": ["rarest"] * 5 + ["weakest"] * 5,
+    "name": [CLASS_NAMES[c] for c in list(rarest) + list(weakest)],
+    "train images": train_counts[list(rarest) + list(weakest)],
+})
+for label, pred in preds.items():
+    detail[f"recall: {label}"] = summary(y_test, pred, train_counts)["recall"][detail["class"]]
+detail
+
+# %%
+recall_base = base_sum["recall"]
+plt.figure(figsize=(7, 4.5))
+plt.scatter(train_counts, recall_base)
+for c in set(rarest) | set(weakest):
+    plt.annotate(str(c), (train_counts[c], recall_base[c]), textcoords="offset points", xytext=(4, 4))
+plt.xscale("log")
+plt.title("Per-class test recall vs number of training images (baseline)")
+plt.xlabel("training images of the class (log scale)")
+plt.ylabel("test recall")
+plt.show()
+print("correlation between log(train images) and recall:",
+      np.corrcoef(np.log(train_counts), recall_base)[0, 1].round(3))
+
+# %% [markdown]
+# The confusion matrix and the confusions below are for the **final model** (the committee).
+
+# %%
+final_sum = summary(y_test, test_pred_final, train_counts)
+cm = final_sum["cm"]
+plt.figure(figsize=(10, 8.5))
+plt.imshow(np.log1p(cm), cmap="viridis")
+plt.colorbar(label="log(1 + count)")
+plt.title("Confusion matrix of the final model on the test set (log scale)")
+plt.xlabel("predicted class")
+plt.ylabel("true class")
+plt.xticks(range(0, 43, 2))
+plt.yticks(range(0, 43, 2))
+plt.show()
+
+# %%
+confusions = top_confusions(cm, k=2)
+for true_c, pred_c, count in confusions:
+    wrong = np.where((y_test == true_c) & (test_pred_final == pred_c))[0][:10]
+    fig, axes = plt.subplots(1, 11, figsize=(16, 1.9))
+    ref = np.where(y_all == pred_c)[0][15]
+    axes[0].imshow(X_all[ref])
+    axes[0].set_title(f"a real {pred_c}", fontsize=8)
+    for ax in axes:
+        ax.axis("off")
+    for ax, i in zip(axes[1:], wrong):
+        ax.imshow(X_test_raw[i])
+    fig.suptitle(f"true {true_c} '{CLASS_NAMES[true_c]}' predicted as {pred_c} '{CLASS_NAMES[pred_c]}' "
+                 f"({count} test images)", fontsize=10)
+    plt.show()
+
+# %% [markdown]
+# **Conclusion B3.** _(write in your own words: did the copy of the B1 network match; which model and which changes
+# from the experiment table gave the result; does it beat human performance; how the imbalance remedies changed
+# balanced accuracy and the recall of rare and weak classes; are the weakest classes the rare ones; what makes a
+# class hard, using the two confusions shown above.)_
 
 # %% [markdown]
 # # Appendix: library source
@@ -619,6 +891,7 @@ log_run(LOG, "B2", "final", B2_CONFIG, cnn_hist["val_acc"][-1], cnn_time, test_a
 import inspect
 
 import nnlib.augment
+import nnlib.checkpoint
 import nnlib.conv
 import nnlib.core
 import nnlib.data
@@ -629,9 +902,14 @@ import nnlib.losses
 import nnlib.model
 import nnlib.optim
 import nnlib.train
+import nnlib.torch_bridge
+import tnet.analysis
+import tnet.models
+import tnet.train
 
 for module in [nnlib.core, nnlib.layers, nnlib.conv, nnlib.losses, nnlib.model, nnlib.optim,
-               nnlib.gradcheck, nnlib.train, nnlib.data, nnlib.augment, nnlib.explog]:
+               nnlib.gradcheck, nnlib.train, nnlib.data, nnlib.augment, nnlib.explog, nnlib.checkpoint,
+               nnlib.torch_bridge, tnet.models, tnet.train, tnet.analysis]:
     print("=" * 30, module.__name__, "=" * 30)
     print(inspect.getsource(module))
 
