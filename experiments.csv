@@ -20,3 +20,7 @@ date,part,run,hyperparams,val_acc,test_acc,train_time_s,notes
 2026-12-22T11:06:11,B2,final,"{""arch"": ""c32-p-c64-p-c128-p-fc128"", ""augment"": ""shift2+gamma+channel_gain"", ""batch"": 128, ""dropout"": 0.5, ""epochs"": 10, ""lr"": 0.002, ""opt"": ""adam"", ""reg"": 0.0001, ""schedule"": ""cosine""}",0.9587,0.9497,3856.1,max epoch 395s
 2026-12-22T11:06:50,B3,final_test,"{""model"": ""base_w32""}",0.9975,0.9865,0.0,
 2026-12-22T11:15:05,B3,final_test_committee,"{""models"": [""base_w32"", ""weighted_w32"", ""oversample_w32""]}",0.9979,0.9924,0.0,"committee of 3, mean of softmax probabilities"
+2026-12-22T11:27:03,B4,1 × 8,"{""batch"": 32, ""epochs"": 300, ""lr"": 0.01, ""opt"": ""adam"", ""widths"": [8]}",0.9600,,3.1,held-out acc; regions 26
+2026-12-22T11:27:07,B4,1 × 32,"{""batch"": 32, ""epochs"": 300, ""lr"": 0.01, ""opt"": ""adam"", ""widths"": [32]}",0.9633,,4.4,held-out acc; regions 366
+2026-12-22T11:27:16,B4,1 × 128,"{""batch"": 32, ""epochs"": 300, ""lr"": 0.01, ""opt"": ""adam"", ""widths"": [128]}",0.9567,,8.7,held-out acc; regions 4279
+2026-12-22T11:27:21,B4,2 × 16,"{""batch"": 32, ""epochs"": 300, ""lr"": 0.01, ""opt"": ""adam"", ""widths"": [16, 16]}",0.9500,,4.7,held-out acc; regions 528
