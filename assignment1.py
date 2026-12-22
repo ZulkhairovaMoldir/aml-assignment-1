@@ -26,6 +26,31 @@
 #
 # The NumPy library in the package `nnlib/` ;
 
+# %% [markdown]
+# **Google Colab.** The next cell clones the repository (code and saved models) and moves into it. For a private
+# repository, add a GitHub token as the Colab secret `GITHUB_TOKEN`. Run locally, the cell does nothing.
+
+# %%
+import os
+import subprocess
+import sys
+
+if "google.colab" in sys.modules:
+    REPO = "github.com/ZulkhairovaMoldir/aml-assignment-1.git"
+    PROJECT = "/content/aml-assignment-1"
+    if not os.path.isdir(PROJECT):
+        try:
+            from google.colab import userdata
+            token = userdata.get("GITHUB_TOKEN")
+        except Exception:
+            token = None
+        url = f"https://{token}@{REPO}" if token else f"https://{REPO}"
+        if subprocess.run(["git", "clone", "--depth", "1", url, PROJECT], capture_output=True).returncode:
+            raise RuntimeError("git clone failed: check the GITHUB_TOKEN secret or the repository access")
+        subprocess.run(["git", "-C", PROJECT, "remote", "set-url", "origin", f"https://{REPO}"])
+    os.chdir(PROJECT)
+    sys.path.insert(0, PROJECT)
+
 # %%
 import time
 
@@ -646,7 +671,7 @@ def get_model(name, imbalance="none", epochs=20, augment=True):
     model = SignNet(32, dropout=0.3)
     path = f"results/{name}.pt"
     if os.path.exists(path) and not RETRAIN:
-        model.load_state_dict(torch.load(path))
+        model.load_state_dict(torch.load(path, map_location="cpu"))
         return model
     torch.manual_seed(S)
     model = SignNet(32, dropout=0.3)
