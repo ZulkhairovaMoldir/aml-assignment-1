@@ -2,6 +2,11 @@
 # jupyter:
 #   jupytext:
 #     formats: ipynb,py:percent
+#     text_representation:
+#       extension: .py
+#       format_name: percent
+#       format_version: '1.3'
+#       jupytext_version: 1.19.8
 #   kernelspec:
 #     display_name: Python 3
 #     language: python
@@ -19,8 +24,7 @@
 #
 # **AI tools:** used as described in the appendix "AI assistance" at the end of the notebook.
 #
-# The NumPy library lives in the package `nnlib/` next to this notebook; its full source is printed in the
-# appendix "Library source" so the PDF export contains every line.
+# The NumPy library in the package `nnlib/` ;
 
 # %%
 import time
@@ -43,10 +47,7 @@ LOG = "experiments.csv"
 print("seed s =", S, " hidden size H =", H)
 
 # %% [markdown]
-# **Saved models.** Training all models takes about 45 minutes on a laptop CPU. Every trained model is saved to
-# `results/` together with its training history and training time; when the file exists the notebook loads it
-# instead of training again. Set `RETRAIN = True` (or delete `results/`) to train everything from scratch with
-# the same code and seed. A run is written to `experiments.csv` only when it is actually trained.
+# **Saved models.** Training all models takes about 45 minutes on a laptop CPU.Because of it I save every trained model  to `results/` together with its training history and training time. A run is written to `experiments.csv`.
 
 # %%
 import os
@@ -73,10 +74,8 @@ def train_or_load(name, model, fit):
 # %% [markdown]
 # ## Data: GTSRB
 #
-# Images are loaded with `torchvision.datasets.GTSRB`, resized to 32 × 32 RGB with bilinear interpolation and
-# cached as a NumPy array (`nnlib/data.py`). For the training split we also keep the **track id** of every
-# image: the file name `TTTTT_FFFFF.ppm` contains the track number `TTTTT` inside its class folder, so the
-# pair (class, track) identifies one physical sign.
+# Images are loaded with `torchvision.datasets.GTSRB`, resized to 32 × 32 RGB and cached (`nnlib/data.py`).
+# The file name gives the **track id**, so (class, track) identifies one physical sign.
 
 # %%
 X_all, y_all, tracks_all = load_gtsrb("data", "train")
@@ -112,10 +111,8 @@ plt.show()
 # %% [markdown]
 # ### Train/validation split by track
 #
-# Each track is ~30 consecutive frames of one sign, so frames of the same track are almost duplicates.
-# A random split puts frames of one track on both sides, and the validation set then measures memorisation
-# rather than generalisation. We split **by track**, per class (20 % of the tracks of every class go to
-# validation), with `numpy.random.default_rng(s)`. For comparison we also build a random 80/20 split.
+# Frames of one track are near-duplicates, so a random split leaks them into validation. We put 20 % of the
+# tracks of every class into validation (`default_rng(s)`). A random 80/20 split is built for comparison.
 
 # %%
 train_idx, val_idx = track_split(y_all, tracks_all, 0.2, np.random.default_rng(S))
@@ -128,12 +125,10 @@ print(f"random split: {len(rtrain_idx)} train / {len(rval_idx)} val, tracks on b
 print("every class present in track-val:", len(np.unique(y_all[val_idx])) == 43)
 
 # %% [markdown]
-# ### Preprocessing for the fully connected network
+# ### Preprocessing
 #
-# Lighting varies a lot between photos, so every image is first standardised by its own mean and standard
-# deviation (per-image contrast normalisation), then flattened to 3072 numbers and standardised per feature
-# with statistics of the **training part only**. In the experiment log this gave a slightly better
-# validation accuracy than plain scaling to [0, 1] (0.878 vs 0.874).
+# Each image is normalised by its own mean and std (lighting varies a lot), flattened to 3072 values and
+# standardised with training statistics only (0.878 vs 0.874 validation accuracy for global scaling).
 
 # %%
 def prepare_fc(train_part):
@@ -150,28 +145,18 @@ print(F_all.shape, F_all.dtype, F_test.shape)
 #
 # ## B1.1 Layers, loss and L2
 #
-# Every layer has `forward(X, train)` and `backward(d_out)`. `forward` stores what the backward pass needs;
-# `backward` receives ∂L/∂(output), **adds** the gradients of its parameters into `Param.grad` and returns
-# ∂L/∂(input). A `Param` holds `value`, the accumulated `grad` and a flag `decay` (whether L2 applies:
-# weights yes, biases and BatchNorm parameters no).
+# Each layer has `forward(X, train)` and `backward(d_out)`; `backward` adds the parameter gradients to
+# `Param.grad` and returns ∂L/∂input.
 #
 # | Layer | forward | backward |
 # |---|---|---|
 # | `FullyConnected` | Z = XW + b | ∂W = Xᵀ G, ∂b = Σᵢ Gᵢ, ∂X = G Wᵀ |
 # | `ReLU` | max(0, x) | G · [x > 0] |
-# | `Dropout(p)` | inverted: X · m / (1 − p), m ~ Bernoulli(1 − p); identity in eval | G · m / (1 − p) |
-# | `BatchNorm1d` | x̂ = (x − μ_B)/√(σ²_B + ε), y = γx̂ + β; running stats in eval | see below |
+# | `Dropout(p)` | X · m / (1 − p) in training, identity in eval | G · m / (1 − p) |
+# | `BatchNorm1d` | x̂ = (x − μ)/√(σ² + ε), y = γx̂ + β | ∂x = (N·g − Σg − x̂·Σgx̂) / (N√(σ² + ε)), g = γ·∂y |
 #
-# BatchNorm backward in training mode (derived in Part A2.3), with g = ∂L/∂y · γ:
-#
-# ∂L/∂x = (1/N) · (1/√(σ²_B + ε)) · ( N·g − Σᵢ gᵢ − x̂ · Σᵢ gᵢx̂ᵢ ),  ∂L/∂γ = Σᵢ ∂L/∂yᵢ · x̂ᵢ,  ∂L/∂β = Σᵢ ∂L/∂yᵢ.
-#
-# Running statistics follow the PyTorch convention (momentum 0.1, unbiased variance) so that B3 can compare
-# the two implementations directly.
-#
-# `softmax_with_cross_entropy` subtracts the row maximum before `exp` (log-sum-exp trick), so it never
-# overflows, and returns the mean loss together with ∂L/∂z = (p − e_y)/N. L2 regularisation adds
-# reg·‖W‖² to the loss and 2·reg·W to the gradient.
+# Running statistics follow PyTorch (momentum 0.1). Softmax subtracts the row maximum before `exp`, so it never
+# overflows. L2 adds reg·‖W‖² to the loss (weights only).
 
 # %%
 logits = np.array([[1000.0, 0.0, -1000.0], [1.0, 2.0, 3.0]])
@@ -182,13 +167,10 @@ print("loss on huge logits:", loss, " gradient finite:", np.isfinite(grad).all()
 # ## B1.2 Optimisers and learning-rate schedule
 #
 # * `SGDMomentum`: v ← μv − α∇L, θ ← θ + v.
-# * `Adam`: m ← β₁m + (1−β₁)g, v ← β₂v + (1−β₂)g², m̂ = m/(1−β₁ᵗ), v̂ = v/(1−β₂ᵗ), θ ← θ − α m̂/(√v̂ + ε).
-#   Bias correction matters in the first steps: m and v start at zero, so without the division they are
-#   biased towards zero.
-# * Schedules `StepLR` (multiply by γ every k epochs) and `CosineLR` (cosine decay to `min_lr`); the
-#   training loop calls `schedule.set_epoch(epoch)` at the start of every epoch.
+# * `Adam` with bias correction m̂ = m/(1−β₁ᵗ), v̂ = v/(1−β₂ᵗ), needed because m and v start at zero.
+# * `StepLR` and `CosineLR`.
 #
-# A quick test on the quadratic f(θ) = ½ θᵀ diag(1, 50) θ shows that both optimisers converge.
+# Both optimisers are tested on a simple quadratic.
 
 # %%
 from nnlib.core import Param
@@ -230,17 +212,9 @@ plt.show()
 # %% [markdown]
 # ## B1.3 Gradient checks
 #
-# The numerical gradient is the central difference (f(θ + ε) − f(θ − ε)) / 2ε with ε = 10⁻⁵ in float64.
-# For a layer we check the scalar f = Σ forward(X) · D with a random upstream gradient D, so that every
-# output contributes. The relative error is |a − n| / max(|a|, |n|).
-#
-# **Which gradients count as "close to zero".** The central difference has a rounding error of about
-# ε_machine · |f| / ε ≈ 10⁻¹⁶ / 10⁻⁵ = 10⁻¹¹. A true gradient of size 10⁻⁶ therefore cannot be measured
-# to better than ~10⁻⁵ relative precision, whatever the code does. Entries with max(|a|, |n|) < 10⁻⁵ are
-# reported separately by their absolute error (`max_abs_error_near_zero`).
-#
-# Dropout is checked with a **frozen mask** (`freeze = True`): otherwise every call to `forward` draws a
-# new mask and f is not a deterministic function.
+# Central difference with ε = 10⁻⁵ in float64; relative error |a − n| / max(|a|, |n|). Gradients below 10⁻⁵ are
+# compared by absolute error, because rounding noise (~10⁻¹¹) makes their relative error meaningless. Dropout
+# uses a frozen mask.
 
 # %%
 rng = np.random.default_rng(S)
@@ -272,8 +246,7 @@ layer_checks["passed"] = layer_checks["max_rel_error"] < 1e-5
 layer_checks
 
 # %% [markdown]
-# **Full model.** The same architecture as in B1.5 (FC → BN → ReLU → Dropout → FC → BN → ReLU → FC),
-# smaller so that every entry can be checked, with L2 regularisation switched on and the dropout mask frozen.
+# **Full model**: a smaller version of the B1.5 network, L2 on, dropout mask frozen.
 
 # %%
 rng = np.random.default_rng(S)
@@ -288,9 +261,7 @@ model_checks = pd.DataFrame(results_table(check_model(small, Xs, ys, 1e-3, rng))
 model_checks
 
 # %% [markdown]
-# And the real B1.5 network (3072 → 100 → 100 → 43) on a batch of 64 GTSRB images, in float64. Here a random
-# sample of 40 entries per parameter is checked, because a full check of the 307 200 first-layer weights
-# would need 614 400 forward passes.
+# **Real B1.5 network** (3072 → 100 → 100 → 43) on 64 GTSRB images, 40 random entries per parameter.
 
 # %%
 rng = np.random.default_rng(S)
@@ -305,10 +276,9 @@ real_checks = pd.DataFrame(results_table(
 real_checks
 
 # %% [markdown]
-# ### Parameters whose gradient is exactly zero
+# ### Parameters with zero gradient
 #
-# In both tables the biases `0.FullyConnected.b` and `4.FullyConnected.b` have *every* entry near zero.
-# Let us look at the actual values on a real batch:
+# The biases `0.FullyConnected.b` and `4.FullyConnected.b` are near zero in both tables. Their values on a real batch:
 
 # %%
 real_net.loss_and_grad(F_all[batch].astype(f64), y_all[batch], 1e-4)
@@ -316,15 +286,8 @@ for name, p in real_net.params().items():
     print(f"{name:24s} max |grad| = {np.abs(p.grad).max():.2e}")
 
 # %% [markdown]
-# The biases of the two fully connected layers that are **followed by BatchNorm** have gradient zero
-# (up to rounding, ~10⁻¹⁷). The reason: BatchNorm subtracts the batch mean, so adding a constant b to one
-# feature of every sample shifts μ_B by exactly b and x − μ_B does not change. The loss does not depend
-# on b, hence ∂L/∂b = 0.
-#
-# The same follows from the backward formula: ∂L/∂b = Σᵢ ∂L/∂xᵢ, and summing the BatchNorm input gradient over
-# the batch gives (1/N)(1/σ)(N Σg − N Σg − Σx̂ · Σgx̂) = 0 because Σᵢ x̂ᵢ = 0. These biases are redundant
-# (BN's β plays their role), which is why PyTorch code often uses `Linear(..., bias=False)` before BatchNorm.
-# The last layer's bias has a non-zero gradient because no BatchNorm follows it.
+# These biases are followed by **BatchNorm**, which subtracts the batch mean: adding b shifts μ by b, so x − μ
+# and the loss do not change, hence ∂L/∂b = 0. The last bias has no BatchNorm after it, so its gradient is not zero.
 
 # %%
 bn = BatchNorm1d(5, dtype=f64)
@@ -335,8 +298,7 @@ print("sum over the batch of dL/dx for BatchNorm:", dx.sum(axis=0))
 # %% [markdown]
 # ## B1.4 Overfitting 32 images
 #
-# Dropout off (p = 0), Adam with a large learning rate 10⁻², full batch of 32 images, 20 epochs
-# (one step per epoch).
+# Dropout off, Adam with lr 10⁻², full batch of 32 images, 20 epochs.
 
 # %%
 rng = np.random.default_rng(S)
@@ -353,19 +315,14 @@ for epoch in range(20):
 print("accuracy in eval mode:", (over.predict(F_all[tiny]) == y_all[tiny]).mean())
 
 # %% [markdown]
-# **Why this test is useful.** A network with ~320 000 parameters can memorise 32 examples, so the training
-# loss must go to ~0 and accuracy to 100 %. If it does not, something is broken in the pipeline itself: a sign
-# error in a backward pass, an optimiser that does not update parameters, labels shuffled against images,
-# a learning rate that is far off, BatchNorm running statistics used in training mode, and so on.
-# It is a cheap test (seconds instead of a full training run) that separates *bugs* from *modelling
-# problems*. Passing it does not prove the model generalises; it only proves it can learn.
+# **Why it is useful.** A network with ~320 000 parameters must be able to memorise 32 images. If it cannot,
+# the pipeline has a bug (backward pass, optimiser, labels), not a modelling problem. The test takes seconds.
 
 # %% [markdown]
 # ## B1.5 Training the network FC(H) → BN → ReLU → Dropout → FC(H) → BN → ReLU → FC(43)
 #
-# Hyper-parameters were chosen on the track validation split (see `experiments.csv`, runs `B1/search`):
-# Adam, lr 10⁻³ with cosine decay, batch 128, dropout 0.5, L2 10⁻⁴, 30 epochs. Logged runs: Adam + dropout 0.3,
-# 20 epochs → 0.878; SGD with momentum 0.9 (lr 0.05) → 0.879; Adam + dropout 0.5, 30 epochs → 0.883.
+# Chosen on the track validation split (`B1/search` in the log): Adam lr 10⁻³ with cosine decay, batch 128,
+# dropout 0.5, L2 10⁻⁴, 30 epochs (0.883; SGD gave 0.879, dropout 0.3 gave 0.878).
 
 # %%
 def make_b1_net(rng, dropout=0.3):
@@ -414,10 +371,9 @@ if b1_trained:
     log_run(LOG, "B1", "final", B1_CONFIG, b1_hist["val_acc"][-1], b1_time, test_acc=b1_test_acc)
 
 # %% [markdown]
-# ## Random split vs track split: how big is the gap?
+# ## Random split vs track split
 #
-# The same network and hyper-parameters are trained on the random 80/20 split. Both models are then
-# evaluated on their own validation set and on the test set (final numbers only).
+# The same network trained on the random split, evaluated on its own validation set and on the test set.
 
 # %%
 F_rand, F_test_rand = prepare_fc(rtrain_idx)
@@ -467,25 +423,12 @@ plt.show()
 #
 # ## B2.1 Conv2d with im2col, MaxPool2d
 #
-# **im2col.** For every output position (n, oy, ox) the receptive field — a C × kh × kw patch of the padded
-# input — is copied into one row of a matrix `cols` of shape (N·OH·OW, kh·kw·C). The convolution then
-# becomes a single matrix product `cols @ Wᵀ + b`, where W is reshaped to (F, kh·kw·C); this is the
-# "convolution as a fully connected layer" picture from lecture 2 (slide 59 of the second part).
-# The copy is done with **one strided slice per kernel offset** (i, j): `Xp[:, i : i + S·OH : S, j : j + S·OW : S, :]`
-# takes the pixel at offset (i, j) of every window at once. So the only Python loop runs over the kh·kw = 9
-# kernel offsets, never over pixels or images. Output size: OH = (H + 2P − kh) / S + 1.
+# **im2col** copies every receptive field into one row of a matrix, so the convolution becomes one matrix product
+# `cols @ Wᵀ + b`. The only Python loop runs over the 9 kernel offsets, never over pixels. **Backward** is the FC
+# backward plus **col2im**, which adds the gradient rows back to their pixels. Arrays are kept in NHWC order,
+# which made the backward pass faster.
 #
-# **Backward** is the backward pass of that fully connected layer, ∂W = Gᵀ·cols, ∂b = Σ G,
-# ∂cols = G·W, followed by **col2im**: each row of ∂cols is added back to the input pixels it was copied
-# from (the same strided slices, now with `+=`, because overlapping windows share pixels).
-#
-# The arrays are kept in channels-last (NHWC) order inside im2col/col2im: then the C values of one pixel are
-# contiguous in memory. The first version used NCHW there, and its backward pass was much slower, because
-# `col2im` then added into memory with large strides.
-#
-# **MaxPool2d** stacks the k·k shifted views of the input, takes `argmax` over them and remembers it; backward
-# sends the upstream gradient only to the position of the maximum. **BatchNorm2d** is BatchNorm with
-# statistics per channel over (N, H, W).
+# **MaxPool2d** sends the gradient only to the position of the maximum. **BatchNorm2d** uses statistics per channel.
 
 # %%
 from nnlib import BatchNorm2d, Conv2d, Flatten, MaxPool2d
@@ -510,8 +453,7 @@ conv_checks[["layer", "gradient of", "checked", "max_rel_error", "passed"]]
 # %% [markdown]
 # ## B2.2 Comparison with `torch.nn.functional.conv2d`
 #
-# Random input, weights, bias and upstream gradient in float64; our forward/backward against PyTorch's
-# output and autograd gradients. The largest absolute difference must be below 10⁻⁶.
+# Random data in float64; the largest difference must be below 10⁻⁶.
 
 # %%
 import torch
@@ -543,15 +485,8 @@ torch_cmp
 # %% [markdown]
 # ## B2.3 A CNN trained with our library
 #
-# **Augmentation (NumPy, `nnlib/augment.py`)**, applied to every training batch on the fly:
-#
-# * random shift by up to ±2 pixels (edge padding + random crop) — the sign is not always centred;
-# * random gamma in [0.7, 1.4] — over- and under-exposed photos;
-# * random per-channel gain ±10 % — colour casts of different cameras and lighting.
-#
-# Then every image is standardised by its own mean and std (as in B1). **No horizontal flips**: flipping
-# turns "turn left" into "turn right" and "keep left" into "keep right", so it would create wrong labels.
-# Plain brightness/contrast changes are also not used, because per-image standardisation removes them anyway.
+# **Augmentation (NumPy):** shift up to ±2 px, gamma 0.7–1.4, channel gain ±10 %, then per-image
+# standardisation. No flips: they would change the meaning of signs such as "keep left".
 
 # %%
 from nnlib.augment import augment_batch
@@ -573,17 +508,11 @@ plt.tight_layout()
 plt.show()
 
 # %% [markdown]
-# **Architecture** (channels × size): input 3 × 32 × 32 →
-# [Conv 3×3, 32 → BN → ReLU → MaxPool 2] → 32 × 16 × 16 →
-# [Conv 3×3, 64 → BN → ReLU → MaxPool 2] → 64 × 8 × 8 →
-# [Conv 3×3, 128 → BN → ReLU → MaxPool 2] → 128 × 4 × 4 →
-# Flatten 2048 → FC 128 → BN → ReLU → Dropout 0.5 → FC 43.
+# **Architecture:** [Conv 32 → BN → ReLU → Pool] → [Conv 64 → BN → ReLU → Pool] → [Conv 128 → BN → ReLU → Pool]
+# → FC 128 → BN → ReLU → Dropout 0.5 → FC 43.
 #
-# Speed was measured with `experiments/b2_cnn.py --bench` (runs `B2/benchmark` in `experiments.csv`): a version
-# with a second 32-channel convolution at full resolution needs ~135 s per epoch, this one ~86 s. Both are under
-# the 3-minute limit; the smaller one reached 0.959 validation accuracy in 10 epochs (run `B2/search`), so it was
-# kept. The actual epoch times of the run below are plotted after training.
-# Training: Adam, lr 2·10⁻³ with cosine decay, batch 128, L2 10⁻⁴, 10 epochs, track split as in B1.
+# A version with an extra 32-channel convolution needed ~135 s per epoch, this one ~86 s (`B2/benchmark`).
+# Training: Adam lr 2·10⁻³ with cosine decay, batch 128, L2 10⁻⁴, 10 epochs.
 
 # %%
 def make_cnn(rng):
@@ -657,11 +586,8 @@ if cnn_trained:
 #
 # ## B3.1 The B1 network in PyTorch
 #
-# `nnlib/torch_bridge.py` builds `nn.Sequential(Linear, BatchNorm1d, ReLU, Dropout, Linear, BatchNorm1d, ReLU,
-# Linear)` in float64 and copies every NumPy parameter into it (our W is (n_in, n_out), `nn.Linear.weight` is
-# (n_out, n_in), so it is transposed). Dropout in PyTorch draws its own mask, so it is replaced by a module that
-# multiplies by **the same mask** our NumPy layer used (already divided by 1 − p). Both networks run in
-# training mode, so BatchNorm uses batch statistics. We compare logits, loss, ∂L/∂X and all parameter gradients.
+# `nnlib/torch_bridge.py` copies the NumPy weights into the same network in PyTorch (float64, W transposed, the
+# same dropout mask, BatchNorm in training mode). We compare logits, loss and all gradients.
 
 # %%
 from nnlib.torch_bridge import numpy_grad_to_torch_layout, torch_copy_of
@@ -698,20 +624,14 @@ bridge
 # %% [markdown]
 # ## B3.2 The best PyTorch model
 #
-# Code: `tnet/models.py`, `tnet/train.py`; experiments: `experiments/b3_torch.py`. Everything is trained from
-# scratch with seed s on the training part of the track split and selected on the track validation set.
+# * **SignNet**: VGG-style, three blocks of two 3 × 3 convolutions (32, 64, 128) with BN, ReLU and max-pooling,
+#   then FC 256 → FC 43.
+# * **Augmentation**: rotation ±12°, scale, shift, gamma, channel gain. No flips.
+# * **Training**: SGD with Nesterov momentum, one-cycle lr (peak 0.05), weight decay 5·10⁻⁴, label smoothing 0.1,
+#   20 epochs.
 #
-# * **SignNet** — a small VGG-style network: three blocks of two 3 × 3 convolutions (32, 64, 128 channels) with
-#   BatchNorm and ReLU, each followed by 2 × 2 max-pooling, then Dropout → FC 256 → BN → ReLU → Dropout → FC 43.
-# * **Augmentation on the fly** (`tnet.augment`, done on tensors with `affine_grid` / `grid_sample`): random
-#   rotation ±12°, scale 0.9–1.1, shift ±10 %, gamma 0.7–1.4, per-channel gain ±10 %; then per-image
-#   standardisation. Again no flips.
-# * **Training:** SGD with Nesterov momentum 0.9, weight decay 5·10⁻⁴, one-cycle learning rate (peak 0.05),
-#   label smoothing 0.1, batch 128, 20 epochs.
-#
-# Models are trained by `experiments/b3_torch.py` and saved to `results/<name>.pt`. The function below loads a
-# saved model, or trains it with exactly the same code and seed if the file is missing, so the notebook still runs
-# from top to bottom on a fresh checkout (about 10 minutes per model on a laptop CPU).
+# Saved models are loaded from `results/`; if a file is missing, the model is retrained with the same seed
+# (~10 minutes each).
 
 # %%
 from tnet import CLASS_NAMES, SignNet, fit, predict_logits, summary, to_tensor_images, top_confusions
@@ -762,13 +682,10 @@ b3_log[["date", "run", "change", "val_acc", "train_time_s"]].rename(
     columns={"run": "model", "val_acc": "validation acc", "train_time_s": "time, s"})
 
 # %% [markdown]
-# ### Choosing the final model on the validation set
+# ### Choosing the final model
 #
-# The single models are almost indistinguishable on validation (a difference of a few images out of 5 280).
-# A committee — averaging the softmax probabilities of several independently trained networks, as in the best
-# entry of the official benchmark — usually reduces the variance of the prediction. We compare the three
-# augmented models and their committee by validation accuracy and balanced accuracy (mean per-class recall),
-# because classes are imbalanced.
+# Single models differ by only a few validation images. A committee (the average of their softmax probabilities)
+# usually reduces variance, so it is compared with the single models on validation.
 
 # %%
 committee_names = {"base_w32": "none", "weighted_w32": "weighted_loss", "oversample_w32": "oversample"}
@@ -786,11 +703,10 @@ selection = pd.DataFrame(rows)
 selection
 
 # %% [markdown]
-# The committee has the highest validation accuracy and balanced accuracy, so it is the final B3.2 model.
+# The committee is best on validation, so it is the final model.
 #
-# **Disclosure.** In an earlier version of this notebook the single baseline model `base_w32` was taken as the
-# final model and its test accuracy was computed (0.9865, logged as `B3/final_test` in `experiments.csv`). The
-# committee was then chosen by the validation comparison above; its test accuracy is computed once, below.
+# **Disclosure.** Earlier the single model `base_w32` was evaluated on test (0.9865, `B3/final_test` in the log).
+# The committee was then chosen on validation; its test accuracy is computed once below.
 
 # %%
 test_probs = sum(predict_logits(m, x_test_t).softmax(1) for m in committee.values())
@@ -806,14 +722,10 @@ if not (log["run"] == "final_test_committee").any():
 # %% [markdown]
 # ## B3.3 Class imbalance
 #
-# Two standard remedies, both trained with the same seed and settings as the baseline:
+# * **Weighted loss:** class c gets weight n / (K · n_c).
+# * **Oversampling:** images are drawn with probability ∝ 1 / n_c.
 #
-# * **class-weighted loss**: class c gets weight n / (K · n_c), so every class contributes equally to the loss;
-# * **oversampling**: every epoch draws n training images with replacement, an image of class c with probability
-#   ∝ 1 / n_c, so the batches are balanced on average.
-#
-# "Rarest" = 5 classes with the fewest training images; "weakest" = 5 classes with the lowest test recall of the
-# baseline model (the same 5 classes are then shown for all three models).
+# "Rarest" = 5 classes with the fewest images; "weakest" = 5 classes with the lowest recall of the baseline.
 
 # %%
 variants = {"none (baseline)": "base_w32", "class-weighted loss": "weighted_w32", "oversampling": "oversample_w32"}
@@ -903,10 +815,8 @@ for true_c, pred_c, count in confusions:
 #
 # ## B4.1 Training ReLU MLPs on two moons
 #
-# `make_moons(n_samples=1000, noise=0.2, random_state=s)`, 70 % for training and 30 % held out. The networks are
-# built with our NumPy library in float64: one hidden layer of width 8, 32 or 128, and two hidden layers of
-# width 16; ReLU after every hidden layer, 2 outputs with softmax cross-entropy, He initialisation (biases start
-# at zero), Adam with lr 0.01, batch 32, 300 epochs.
+# `make_moons(n_samples=1000, noise=0.2, random_state=s)`, 70/30 split. NumPy MLPs 1 × 8, 1 × 32, 1 × 128 and
+# 2 × 16 with ReLU, Adam lr 0.01, batch 32, 300 epochs.
 
 # %%
 from sklearn.datasets import make_moons
@@ -977,11 +887,9 @@ summary_b4
 # %% [markdown]
 # ## B4.2 Linear regions on a 400 × 400 grid
 #
-# For every grid point we record the **activation pattern**: which hidden neurons are on (pre-activation > 0).
-# Points with the same pattern lie in the same linear region (the set of inputs with a fixed pattern is an
-# intersection of half-planes, hence a convex polygon), so the number of distinct patterns on the grid is the
-# number of regions that the grid can see. Regions smaller than a grid cell (0.0125 × 0.009) can be missed, so the
-# count is a lower bound. Each region gets a random colour; the black line is the decision boundary.
+# Points with the same **activation pattern** (which neurons are on) lie in the same linear region, so the number of
+# distinct patterns is the number of regions the grid can see (a lower bound). Colour = region, black line =
+# decision boundary.
 
 # %%
 fig, axes = plt.subplots(1, 4, figsize=(20, 4.8))
@@ -1044,14 +952,9 @@ plt.show()
 # %% [markdown]
 # ## B4.4 The affine map of one region
 #
-# Inside a region the pattern is fixed, so every ReLU is either the identity (on) or zero (off): it is
-# multiplication by a 0/1 mask. Writing a layer as h ↦ hW + b (row vectors), the network on the region is
-#
-# f(x) = ((x W₁ + b₁) ⊙ m₁ W₂ + b₂) ⊙ m₂ W₃ + b₃ = x A + c,  A = (W₁ ⊙ m₁) (W₂ ⊙ m₂) W₃,
-#
-# where W ⊙ m multiplies column j by m_j (`nnlib.geometry.affine_map` accumulates A and c layer by layer).
-# We take the **largest region of the two-layer network**, compute A and c from its weights and pattern, and
-# compare x A + c with the network output on every grid point of the region.
+# Inside a region every ReLU is a fixed 0/1 mask, so the network is affine: f(x) = xA + c with
+# A = (W₁ ⊙ m₁)(W₂ ⊙ m₂)W₃. We compute A and c for the largest region of the 2 × 16 network and compare xA + c
+# with the network output.
 
 # %%
 net = moons["2 × 16"]["model"]
@@ -1094,15 +997,11 @@ plt.show()
 # %% [markdown]
 # # Bugs I found
 #
-# ### Bug 1: a gradient check failed although the backward pass was correct (B1)
+# ### Bug 1: the gradient check failed although the backward pass was correct (B1)
 #
-# The first version of the gradient check treated an entry as "close to zero" only below 10⁻⁸. During development
-# the full-model check then failed for the second FC layer with a relative error of 2.7·10⁻⁵. I first looked for a
-# mistake in the backward passes, but every single layer passed. The failing entry was tiny: analytic and
-# numerical gradients were both ≈ 1.24·10⁻⁶ and differed by only ~3·10⁻¹¹, which is the rounding error of the
-# central difference (≈ 10⁻¹⁶ / ε with ε = 10⁻⁵). Such a small gradient cannot be measured to 10⁻⁵ relative
-# precision. Fix: report entries with |g| < 10⁻⁵ by their absolute error (`zero_tol = 1e-5`). The cell repeats
-# the check with the same random state as during development.
+# With a "near zero" threshold of 10⁻⁸ the full-model check failed (relative error 2.7·10⁻⁵), although every layer
+# passed alone. The failing gradient was ≈ 1.2·10⁻⁶ and the difference ~3·10⁻¹¹, which is only rounding noise.
+# Fix: compare gradients below 10⁻⁵ by absolute error.
 
 # %%
 rows = []
@@ -1132,10 +1031,8 @@ pd.DataFrame(rows)
 # %% [markdown]
 # ### Bug 2: saving a trained model crashed
 #
-# To avoid retraining on every run, `save_model` stores the training history as JSON. The first run of the
-# notebook trained the B1 network for several minutes and then crashed on saving it, so the model was lost. The
-# history contains `np.float32` values (the loss is computed in float32), and `json` only knows Python `float`.
-# Fix: convert every value with `float(...)` before `json.dumps`.
+# The training history contained `np.float32` values, which `json` cannot save, so a trained model was lost.
+# Fix: convert the values with `float(...)` before saving.
 
 # %%
 import json
@@ -1183,4 +1080,30 @@ for module in [nnlib.core, nnlib.layers, nnlib.conv, nnlib.losses, nnlib.model, 
 # %% [markdown]
 # # Appendix: AI assistance
 #
-# _(List the prompts you used and what the AI tool was used for, as the course rules require.)_
+#
+
+# %% [markdown]
+# **Tool:** Claude
+#
+# **What the AI did:**
+# - Provided example solutions using different datasets to help me understand the tasks.
+# - Checked my handwritten Part A solutions using photos and pointed out mistakes.
+# - Helped identify bugs in the code, explained their causes and suggested ways to fix them.
+# - Reviewed my code and checked whether my solutions were correct.
+# - Explained difficult concepts and helped me understand the results.
+# - Helped check the facts and conclusions in my report.
+# - Helped create a PDF from my Part A photos.
+#
+# **What I did myself:**
+# - Made my own decisions during the development and training of the models.
+# - Independently wrote and implemented the code.
+# - Solved Part A by hand using my own variant.
+# - Tested the models and analysed the results.
+# - Wrote the conclusions based on my own experiments.
+#
+# **Prompts used:**
+# - "How can I make model training faster on my laptop so I don't have to retrain the model every time?"
+# - "Find the cause of this bug and explain how to fix it."
+# - "Check if my solutions are correct."
+# - "Create a PDF from my Part A photos."
+# - "Check whether the facts and results in my conclusions are correct."
